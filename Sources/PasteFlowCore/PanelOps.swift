@@ -12,6 +12,43 @@ public enum QueueSelection {
     }
 }
 
+/// 패널 여러 개 선택 — 클릭 = 하나만, ⌘클릭 = 넣기/빼기, ⇧클릭 = 기준점부터 범위.
+/// `ids`는 고른 순서 그대로(⌘로 여러 개 고른 뒤 C = 이 순서로 큐), 맨 뒤가 키보드 기준 항목.
+public struct PanelSelection: Equatable {
+    public private(set) var ids: [Int64] = []
+    /// ⇧클릭 범위의 시작점 — 마지막으로 그냥 클릭하거나 ⌘클릭한 항목.
+    public private(set) var anchor: Int64?
+
+    public init() {}
+
+    public var focused: Int64? { ids.last }
+
+    public mutating func select(_ id: Int64?) {
+        ids = id.map { [$0] } ?? []
+        anchor = id
+    }
+
+    public mutating func toggle(_ id: Int64) {
+        if let i = ids.firstIndex(of: id) { ids.remove(at: i) } else { ids.append(id) }
+        anchor = id
+    }
+
+    /// 기준점부터 `id`까지 화면 순서(`order`)로 — 누른 방향 그대로(아래→위로 누르면 아래 것부터).
+    public mutating func extend(to id: Int64, in order: [Int64]) {
+        guard let a = anchor, let i = order.firstIndex(of: a), let j = order.firstIndex(of: id) else {
+            select(id)
+            return
+        }
+        ids = i <= j ? Array(order[i...j]) : Array(order[j...i].reversed())
+    }
+
+    /// 목록을 다시 그린 뒤 사라진 항목을 뺀다.
+    public mutating func keep(only existing: Set<Int64>) {
+        ids.removeAll { !existing.contains($0) }
+        if let a = anchor, !existing.contains(a) { anchor = ids.last }
+    }
+}
+
 /// 고정 항목을 끌어 순서를 바꿀 때의 새 순서.
 public enum PinOrder {
     /// `id`를 `target` 바로 앞으로 옮긴다(`target`이 nil이면 맨 뒤). 목록에 없던 id는 그 자리에 끼운다.

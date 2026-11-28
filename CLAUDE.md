@@ -33,6 +33,9 @@ scripts/build.sh --no-run  # 실행 없이 설치만
   - 함정 2: `isMovableByWindowBackground` 창에서 글자 칸(NSTextField)을 누르면 창 이동으로 처리된다 → 항목 뷰가 `hitTest`로 클릭을 직접 받고 `mouseDownCanMoveWindow = false`.
   - 2026-10-03 사용자 실조건검증: 선택·고정·삭제·미리보기·Enter 붙여넣기·우클릭·끌어다 놓기(글자·이미지, ⌥ 경로) 모두 정상.
   - 큐 지정(C, Core `QueueSelection` — 윈도우판 `_on_queue_select`): 히스토리는 고른 것→최신, 고정은 고른 것→첫 고정(역순). 큐 맨 앞 항목에서 다시 C = 해제. 윈도우판과 달리 지정 뒤 선택 표시를 지우지 않음(같은 항목에서 C로 바로 해제하려고).
+  - 여러 개 선택(Core `PanelSelection`, 윈도우판에 없음 — 2026-11-14 사용자 요청): ⌘클릭 = 넣기/빼기, ⇧클릭 = 기준점부터 누른 방향대로 범위. 2개 이상 선택에서 C = 고른 것만 **고른 순서대로** 큐(히스토리 순서는 안 바꿈, 같은 큐면 해제), ⌫ = 한꺼번에 삭제(확인 없음). 키보드 동작은 마지막 선택 항목 기준, ↑↓·우클릭은 하나로 돌아감.
+  - 번호: 항목 왼쪽에 섹션별 1부터, 큐에 걸린 항목은 큐 순번(코랄 굵게).
+  - 2026-11-28 사용자 실조건검증: ⌘선택+C 순서, ⇧범위, 여러 개 삭제 정상.
   - 파일 위치 열기(O): 이미지 = 캡처 저장 파일(`saved_image_path` — `ScreenController`가 저장 후 `ClipboardMonitor.attachSavedPath`로 그 changeCount 항목에 붙임), Finder 복사 = 그 파일, 글자 = 경로 글자일 때. 이 기능 전 캡처는 경로가 없어 비활성.
   - 글자 수정(`ClipDatabase.updateText`): 원본 형식(HTML·RTF)을 버리고 평문 하나로(윈도우판과 같음).
   - 끌기: 끌기 항목에 내부 형식(`.pasteFlowItem` = id)을 같이 실어, 패널 안 고정 영역(`PanelListView`, 구분선 위)에 놓으면 고정 순서 바꾸기(Core `PinOrder` + `setPinOrder`)·히스토리는 그 자리에 고정. 히스토리 영역에 놓으면 히스토리 순서 바꾸기(`setHistoryOrder`, 고정 항목은 히스토리로 못 감 — 윈도우판과 같음). 윈도우판의 "히스토리→고정 드롭"은 코드만 있고 실제 끌기 방식에선 안 걸리는 것으로 보여(추정) 맥판은 위처럼 정함.

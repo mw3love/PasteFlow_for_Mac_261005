@@ -24,7 +24,9 @@ final class ClipPanelController: NSObject {
     private var pinnedItems: [ClipItem] = []
     private var historyItems: [ClipItem] = []
     private var itemViews: [Int64: ClipItemView] = [:]
-    private var selectedId: Int64?
+    /// 선택(⌘·⇧클릭으로 여러 개). 키보드 동작은 맨 뒤 항목(`selectedId`) 기준.
+    private var selection = PanelSelection()
+    private var selectedId: Int64? { selection.focused }
     private var collapsed: Set<String> = []
     /// 📌 켜짐 = 항상 위에 + 안 닫힘, 꺼짐 = 다른 곳을 누르면 자동으로 닫힘(윈도우판 📌 자동 닫기). 다음 실행에도 기억.
     private var alwaysOnTop = true
@@ -177,8 +179,8 @@ final class ClipPanelController: NSObject {
         sep.widthAnchor.constraint(equalTo: list.widthAnchor, constant: -20).isActive = true
         addSection("히스토리", key: "history", items: historyItems, qIndex: qIndex, pointer: q.pointer)
 
-        if let id = selectedId, itemViews[id] == nil { selectedId = nil }
-        itemViews[selectedId ?? -1]?.isSelected = true
+        selection.keep(only: Set(itemViews.keys))
+        selection.ids.forEach { itemViews[$0]?.isSelected = true }
     }
 
     /// 목록을 다시 그린 뒤 원래 스크롤 위치로 돌린다(맨 위·맨 아래로 튀지 않게).
@@ -210,12 +212,13 @@ final class ClipPanelController: NSObject {
             list.addArrangedSubview(empty)
             return
         }
-        for item in items {
+        for (n, item) in items.enumerated() {
             guard let id = item.id else { continue }
             var state: ClipItemView.QueueState = .none
             if let i = qIndex[id] { state = i < pointer ? .done : (i == pointer ? .next : .waiting) }
-            let v = ClipItemView(item: item, state: state)
-            v.onClick = { [weak self] in self?.select(id) }
+            // 번호: 큐에 걸린 항목은 큐 순번(코랄), 나머지는 목록 번호(흐리게)
+            let v = ClipItemView(item: item, state: state, number: qIndex[id].map { $0 + 1 } ?? n + 1)
+            v.onClick = { [weak self] mods in self?.click(id, mods) }
             v.onDoubleClick = { [weak self] in self?.preview(id) }
             v.onMenu = { [weak self] in self?.itemMenu(id) }
             v.dragProvider = { [weak self] asPath in self?.dragItem(id, asPath: asPath) }
@@ -233,13 +236,29 @@ final class ClipPanelController: NSObject {
     }
 
     private func select(_ id: Int64?) {
-        itemViews[selectedId ?? -1]?.isSelected = false
-        selectedId = id
+        changeSelection { $0.select(id) }
         if let id, let v = itemViews[id] {
-            v.isSelected = true
             scroll.documentView?.layoutSubtreeIfNeeded()   // 배치가 끝난 뒤의 위치로 스크롤
             v.scrollToVisible(v.bounds)
         }
+    }
+
+    /// 클릭 = 하나만, ⌘클릭 = 넣기/빼기(고른 순서 = 큐 순서), ⇧클릭 = 범위.
+    private func click(_ id: Int64, _ mods: NSEvent.ModifierFlags) {
+        if mods.contains(.command) {
+            changeSelection { $0.toggle(id) }
+        } else if mods.contains(.shift) {
+            let order = orderedIds
+            changeSelection { $0.extend(to: id, in: order) }
+        } else {
+            select(id)
+        }
+    }
+
+    private func changeSelection(_ change: (inout PanelSelection) -> Void) {
+        selection.ids.forEach { itemViews[$0]?.isSelected = false }
+        change(&selection)
+        selection.ids.forEach { itemViews[$0]?.isSelected = true }
     }
 
     private func full(_ id: Int64) -> ClipItem? { try? db.item(id: id) }
@@ -271,9 +290,29 @@ final class ClipPanelController: NSObject {
         select(next)
     }
 
+    /// 여러 개 선택 상태의 ⌫ — 지운 묶음 바로 아래(없으면 위) 항목을 선택.
+    private func deleteSelected() {
+        let gone = Set(selection.ids)
+        let ids = orderedIds
+        let last = ids.lastIndex { gone.contains($0) } ?? 0
+        let next = ids[last...].first { !gone.contains($0) } ?? ids[..<last].last { !gone.contains($0) }
+        for id in gone {
+            try? db.delete(id: id)
+            paste.removeFromQueue(id: id)
+        }
+        reload()
+        select(next)
+    }
+
     /// C — 큐 맨 앞 항목에서 누르면 해제, 아니면 그 항목부터 큐를 새로 지정(윈도우판 `_kbd_queue_toggle`).
     private func toggleQueue(_ id: Int64) {
         if queue.items.first?.id == id { paste.clearQueueFromPanel() } else { selectQueue(id) }
+    }
+
+    /// 여러 개 선택 상태의 C — 고른 것만 고른 순서로 큐에(히스토리 순서는 그대로). 같은 큐가 이미 걸려 있으면 해제.
+    private func queueSelected() {
+        if queue.items.compactMap(\.id) == selection.ids { paste.clearQueueFromPanel(); return }
+        paste.setQueue(selection.ids.compactMap(full))
     }
 
     private func selectQueue(_ id: Int64) {
@@ -398,7 +437,9 @@ final class ClipPanelController: NSObject {
         case 53: hide(); return true                                        // Esc
         case 36, 76: pasteSelected(asPath: mods.contains(.option)); return true  // Enter(⌥Enter = 경로로)
         case 49: if let id = selectedId { preview(id) }; return true        // Space
-        case 51, 117: if let id = selectedId { delete(id) }; return true    // ⌫, ⌦
+        case 51, 117:                                                       // ⌫, ⌦
+            if selection.ids.count > 1 { deleteSelected() } else if let id = selectedId { delete(id) }
+            return true
         case 125, 126:                                                      // ↓ ↑
             let ids = orderedIds
             guard !ids.isEmpty else { return true }
@@ -417,7 +458,7 @@ final class ClipPanelController: NSObject {
             return true
         }
         if mods.isEmpty, e.keyCode == 8, let id = selectedId {              // C: 큐 지정/해제
-            toggleQueue(id)
+            if selection.ids.count > 1 { queueSelected() } else { toggleQueue(id) }
             return true
         }
         if mods.isEmpty, e.keyCode == 31, let id = selectedId {             // O: 파일 위치 열기
@@ -634,7 +675,7 @@ final class MenuAction: NSMenuItem {
 final class ClipItemView: NSView, NSDraggingSource {
     enum QueueState { case none, waiting, next, done }
 
-    var onClick: (() -> Void)?
+    var onClick: ((NSEvent.ModifierFlags) -> Void)?
     var onDoubleClick: (() -> Void)?
     var onMenu: (() -> NSMenu?)?
     var dragProvider: ((Bool) -> NSPasteboardItem?)?
@@ -643,16 +684,28 @@ final class ClipItemView: NSView, NSDraggingSource {
     private let item: ClipItem
     private let state: QueueState
     private let label = NSTextField(wrappingLabelWithString: "")
+    private let numberLabel = NSTextField(labelWithString: "")
     private var hovering = false { didSet { updateLook() } }
     private var mouseDownEvent: NSEvent?
 
-    init(item: ClipItem, state: QueueState) {
+    init(item: ClipItem, state: QueueState, number: Int) {
         self.item = item
         self.state = state
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = Theme.itemRadius
         translatesAutoresizingMaskIntoConstraints = false
+
+        numberLabel.stringValue = "\(number)"
+        numberLabel.font = .monospacedDigitSystemFont(ofSize: 10, weight: state == .none ? .regular : .bold)
+        numberLabel.alignment = .right
+        numberLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(numberLabel)
+        NSLayoutConstraint.activate([
+            numberLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 2),
+            numberLabel.widthAnchor.constraint(equalToConstant: 20),
+            numberLabel.topAnchor.constraint(equalTo: topAnchor, constant: 7),
+        ])
 
         if item.kind == .image, let data = item.thumbnail, let img = NSImage(data: data) {
             let iv = NSImageView(image: img)
@@ -663,7 +716,7 @@ final class ClipItemView: NSView, NSDraggingSource {
             iv.translatesAutoresizingMaskIntoConstraints = false
             addSubview(iv)
             NSLayoutConstraint.activate([
-                iv.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 5),
+                iv.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 27),
                 iv.topAnchor.constraint(equalTo: topAnchor, constant: 5),
                 iv.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
                 iv.widthAnchor.constraint(equalToConstant: 96),
@@ -680,7 +733,7 @@ final class ClipItemView: NSView, NSDraggingSource {
             label.translatesAutoresizingMaskIntoConstraints = false
             addSubview(label)
             NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 9),
+                label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 27),
                 label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -9),
                 label.topAnchor.constraint(equalTo: topAnchor, constant: 6),
                 label.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -6),
@@ -693,7 +746,7 @@ final class ClipItemView: NSView, NSDraggingSource {
 
     override func layout() {
         super.layout()
-        let w = bounds.width - 18
+        let w = bounds.width - 36
         if w > 0, label.preferredMaxLayoutWidth != w {
             label.preferredMaxLayoutWidth = w
             invalidateIntrinsicContentSize()
@@ -721,6 +774,7 @@ final class ClipItemView: NSView, NSDraggingSource {
         layer?.borderWidth = ring ? 1 : (isSelected ? 1 : 0)
         layer?.borderColor = (ring ? Theme.coral : NSColor(white: 1, alpha: 0.28)).cgColor
         label.textColor = state == .done ? Theme.dim : Theme.text
+        numberLabel.textColor = state == .waiting || state == .next ? Theme.coral : Theme.dim
         alphaValue = (state == .done && item.kind == .image) ? 0.5 : 1
     }
 
@@ -735,7 +789,7 @@ final class ClipItemView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         mouseDownEvent = event
-        if event.clickCount == 2 { onDoubleClick?() } else { onClick?() }
+        if event.clickCount == 2 { onDoubleClick?() } else { onClick?(event.modifierFlags) }
     }
 
     override func mouseDragged(with event: NSEvent) {

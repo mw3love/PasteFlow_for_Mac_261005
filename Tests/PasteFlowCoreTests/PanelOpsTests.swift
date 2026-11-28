@@ -87,4 +87,46 @@ final class PanelOpsTests: XCTestCase {
         let id = try db.insert(item)
         XCTAssertEqual(try db.recent(withFormats: false).first { $0.id == id }?.savedImagePath, "/tmp/clip.png")
     }
+
+    // MARK: 여러 개 선택(⌘·⇧클릭)
+
+    func testCommandClickKeepsClickOrder() {
+        var s = PanelSelection()
+        s.select(3)
+        s.toggle(7)
+        s.toggle(1)
+        XCTAssertEqual(s.ids, [3, 7, 1])
+        XCTAssertEqual(s.focused, 1)
+        s.toggle(7)
+        XCTAssertEqual(s.ids, [3, 1])
+    }
+
+    func testShiftClickRangeFollowsClickDirection() {
+        let order: [Int64] = [9, 5, 4, 3, 2]
+        var s = PanelSelection()
+        s.select(5)
+        s.extend(to: 3, in: order)
+        XCTAssertEqual(s.ids, [5, 4, 3])
+        s.extend(to: 9, in: order)   // 기준점(5)은 그대로
+        XCTAssertEqual(s.ids, [5, 9])
+        s.select(2)
+        s.extend(to: 4, in: order)
+        XCTAssertEqual(s.ids, [2, 3, 4])
+    }
+
+    func testShiftClickWithoutAnchorSelectsOne() {
+        var s = PanelSelection()
+        s.extend(to: 4, in: [5, 4])
+        XCTAssertEqual(s.ids, [4])
+    }
+
+    func testKeepDropsDeletedItems() {
+        var s = PanelSelection()
+        s.select(1)
+        s.toggle(2)
+        s.toggle(3)
+        s.keep(only: [1, 3])
+        XCTAssertEqual(s.ids, [1, 3])
+        XCTAssertEqual(s.anchor, 3)
+    }
 }
